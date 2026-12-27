@@ -1,4 +1,4 @@
-# Minecraft-Server-Bootstrap# Minecraft Server Bootstrap (`setup.sh`)
+# Minecraft-Server-Bootstrap
 
 Instalador modular en un solo script para desplegar y mantener servidores de Minecraft (Java Edition) en VMs Linux o equipos locales.
 
