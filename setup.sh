@@ -44,21 +44,33 @@ ensure_base_deps() {
 }
 
 detect_java_version() {
-  local mc="${MC_VERSION}"
+  local mc="${MC_VERSION:-}"
   if [[ -z "$mc" && -f "${SERVER_DIR}/.mc_version" ]]; then
     mc="$(cat "${SERVER_DIR}/.mc_version")"
   fi
   mc="${mc:-1.21.1}"
+
   local major minor patch
-  IFS='.' read -r major minor patch <<< "$mc"
+  major=""
+  minor=""
+  patch=""
+  IFS='.' read -r major minor patch <<EOF
+${mc}
+EOF
   patch="${patch:-0}"
-  if [[ "$major" -eq 1 && "$minor" -le 16 ]]; then echo "8"
-  elif [[ "$major" -eq 1 && ( "$minor" -lt 20 || ( "$minor" -eq 20 && "$patch" -le 4 ) ) ]]; then echo "17"
-  elif [[ "$major" -eq 1 ]]; then echo "21"
-  else echo "25"
+
+  if [[ "$major" -eq 1 && "$minor" -le 16 ]]; then
+    echo "8"
+  elif [[ "$major" -eq 1 && "$minor" -lt 20 ]]; then
+    echo "17"
+  elif [[ "$major" -eq 1 && "$minor" -eq 20 && "$patch" -le 4 ]]; then
+    echo "17"
+  elif [[ "$major" -eq 1 ]]; then
+    echo "21"
+  else
+    echo "25"
   fi
 }
-
 install_java() {
   local ver target_bin codename
   ver="$(detect_java_version)"
