@@ -1,12 +1,19 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+if [[ "$(basename "$SCRIPT_DIR")" == "server" ]]; then
+  BASE_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+else
+  BASE_DIR="$SCRIPT_DIR"
+fi
+
 # ==============================================================================
-# CONFIGURACION BASE (valores por defecto si presionas Enter o env vars)
+# CONFIGURACION BASE (todo queda junto a setup.sh / start.sh)
 # ==============================================================================
 MC_VERSION="${MC_VERSION:-}"              # Vacio = selector paginado
-SERVER_DIR="${SERVER_DIR:-/opt/minecraft/server}"
-BACKUP_DIR="${BACKUP_DIR:-/opt/minecraft/backups}"
+SERVER_DIR="${SERVER_DIR:-${BASE_DIR}/server}"
+BACKUP_DIR="${BACKUP_DIR:-${BASE_DIR}/backups}"
 
 SERVER_ZIP_URL="${SERVER_ZIP_URL:-}"      # URL directa .zip de mods o Server Pack
 LOADER="${LOADER:-}"                      # fabric | forge | neoforge | vanilla
@@ -22,7 +29,12 @@ HEAP_MB="${HEAP_MB:-}"                    # Vacio = recomendacion automatica
 START_NOW="${START_NOW:-n}"
 ENABLE_SYSTEMD="${ENABLE_SYSTEMD:-n}"
 CF_API_KEY="${CF_API_KEY:-}"
-MODS_FILE="${MODS_FILE:-$(cd "$(dirname "$0")" && pwd)/mods.list}"
+
+if [[ -f "${SCRIPT_DIR}/mods.list" ]]; then
+  MODS_FILE="${MODS_FILE:-${SCRIPT_DIR}/mods.list}"
+else
+  MODS_FILE="${MODS_FILE:-${BASE_DIR}/mods.list}"
+fi
 SCREEN_SESSION="mc_server"
 # ==============================================================================
 
@@ -50,10 +62,7 @@ detect_java_version() {
   fi
   mc="${mc:-1.21.1}"
 
-  local major minor patch
-  major=""
-  minor=""
-  patch=""
+  local major="" minor="" patch=""
   IFS='.' read -r major minor patch <<EOF
 ${mc}
 EOF
@@ -71,6 +80,7 @@ EOF
     echo "25"
   fi
 }
+
 install_java() {
   local ver target_bin codename
   ver="$(detect_java_version)"
@@ -192,9 +202,17 @@ choose_loader_for_version() {
     LOADER_VERSION=""
     return
   fi
-  IFS=',' read -r -a opts <<< "$avail"
+
+  local opts=()
+  local old_ifs="$IFS"
+  IFS=','
+  read -r -a opts <<EOF
+${avail}
+EOF
+  IFS="$old_ifs"
+
   echo "Loaders disponibles para ${mc}:"
-  local idx=1
+  local idx=1 l
   for l in "${opts[@]}"; do
     echo "${idx}. ${l}"
     idx=$((idx + 1))
@@ -226,9 +244,9 @@ select_version_and_loader() {
     echo "=========================================================="
     echo " Selecciona version de Minecraft (Pagina $((page + 1))/$((max_page + 1)))"
     echo "=========================================================="
-    local start=$(( page * page_size )) i idx line label
+    local start_idx=$(( page * page_size )) i idx line label
     for (( i=0; i<page_size; i++ )); do
-      idx=$(( start + i ))
+      idx=$(( start_idx + i ))
       [[ "$idx" -ge "$total" ]] && break
       line="${CATALOG[$idx]}"
       label="${line##*|}"
@@ -241,7 +259,7 @@ select_version_and_loader() {
 
     case "$choice" in
       1|2|3|4|5)
-        local pick_idx=$(( start + choice - 1 ))
+        local pick_idx=$(( start_idx + choice - 1 ))
         if [[ "$pick_idx" -lt "$total" ]]; then
           local picked="${CATALOG[$pick_idx]}"
           MC_VERSION="${picked%%|*}"
@@ -272,17 +290,59 @@ calc_recommended_ram_mb() {
   echo "$rec_mb"
 }
 
+load_existing_server_config() {
+  local props="${SERVER_DIR}/server.properties"
+  local jvm_args="${SERVER_DIR}/user_jvm_args.txt"
+  local saved_cfg="${SERVER_DIR}/.server_config.env"
+
+  if [[ -f "$saved_cfg" ]]; then
+    # shellcheck disable=SC1090
+    source "$saved_cfg"
+  fi
+
+  if [[ -f "$props" ]]; then
+    local val
+    val="$(awk -F= '/^motd=/{sub(/^motd=/,""); print; exit}' "$props")"
+    [[ -n "$val" ]] && MOTD="$val"
+
+    val="$(awk -F= '/^max-players=/{print $2; exit}' "$props")"
+    [[ -n "$val" ]] && MAX_PLAYERS="$val"
+
+    val="$(awk -F= '/^online-mode=/{print $2; exit}' "$props")"
+    [[ -n "$val" ]] && ONLINE_MODE="$val"
+
+    val="$(awk -F= '/^difficulty=/{print $2; exit}' "$props")"
+    [[ -n "$val" ]] && DIFFICULTY="$val"
+  fi
+
+  if [[ -z "${HEAP_MB:-}" && -f "$jvm_args" ]]; then
+    HEAP_MB="$(awk '/^-Xmx/{gsub(/^-Xmx|[Mm]$/,""); print; exit}' "$jvm_args")"
+  fi
+}
+
 ask_server_options() {
-  local total_mb rec_mb input
+  local mode="${1:-install}"
+  local total_mb rec_mb default_heap input
+
+  if [[ "$mode" == "reconfigure" ]]; then
+    load_existing_server_config
+  fi
+
   total_mb=$(( $(awk '/MemTotal/ {print $2}' /proc/meminfo) / 1024 ))
   rec_mb="$(calc_recommended_ram_mb)"
+  default_heap="${HEAP_MB:-$rec_mb}"
 
   echo ""
   echo "=========================================================="
-  echo " Configuracion rapida del servidor (Enter = por defecto)"
+  echo " Configuracion rapida del servidor (Enter = mantener actual)"
   echo "=========================================================="
-  read -r -p "1) URL de .zip de mods o Server Pack oficial [vacio = omitir]: " input
-  SERVER_ZIP_URL="${input:-$SERVER_ZIP_URL}"
+
+  if [[ "$mode" == "install" ]]; then
+    read -r -p "1) URL de .zip de mods o Server Pack oficial [vacio = omitir]: " input
+    SERVER_ZIP_URL="${input:-$SERVER_ZIP_URL}"
+  else
+    echo "1) URL de .zip de mods o Server Pack: omitido en reconfiguracion"
+  fi
 
   read -r -p "2) Nombre del servidor (MOTD) [${MOTD}]: " input
   MOTD="${input:-$MOTD}"
@@ -296,12 +356,15 @@ ask_server_options() {
   read -r -p "5) Dificultad (easy/normal/hard) [${DIFFICULTY}]: " input
   DIFFICULTY="${input:-$DIFFICULTY}"
 
-  echo "   RAM detectada: ${total_mb} MB | Recomendada para Minecraft: ${rec_mb} MB"
-  read -r -p "6) Cantidad de RAM en MB [${rec_mb}]: " input
-  HEAP_MB="${input:-$rec_mb}"
-  if ! [[ "$HEAP_MB" =~ ^[0-9]+$ ]] || [[ "$HEAP_MB" -lt 512 ]]; then
-    echo "   [aviso] Valor invalido, usando recomendacion: ${rec_mb} MB"
-    HEAP_MB="$rec_mb"
+  echo "   RAM detectada: ${total_mb} MB | Recomendada: ${rec_mb} MB | Actual: ${default_heap} MB"
+  read -r -p "6) Cantidad de RAM en MB [${default_heap}]: " input
+  if [[ -z "$input" ]]; then
+    HEAP_MB="$default_heap"
+  elif [[ "$input" =~ ^[0-9]+$ ]] && [[ "$input" -ge 512 ]]; then
+    HEAP_MB="$input"
+  else
+    echo "   [aviso] Valor invalido, se conserva: ${default_heap} MB"
+    HEAP_MB="$default_heap"
   fi
 
   read -r -p "7) Iniciar el servidor al terminar? (s/n) [${START_NOW}]: " input
@@ -377,6 +440,16 @@ fi
 exec "${JAVA_BIN:-java}" @user_jvm_args.txt -jar server.jar nogui
 EOF
   chmod +x "${SERVER_DIR}/start.sh"
+
+  cat > "${SERVER_DIR}/.server_config.env" <<EOF
+MOTD=$(printf '%q' "$MOTD")
+MAX_PLAYERS=$(printf '%q' "$MAX_PLAYERS")
+ONLINE_MODE=$(printf '%q' "$ONLINE_MODE")
+DIFFICULTY=$(printf '%q' "$DIFFICULTY")
+PVP=$(printf '%q' "$PVP")
+HEAP_MB=$(printf '%q' "$heap_val")
+EOF
+
   echo "[ok] Configuracion aplicada (RAM: ${heap_val} MB | MOTD: ${MOTD} | Slots: ${MAX_PLAYERS})."
 }
 
@@ -428,7 +501,9 @@ download_loader_and_mods() {
     while IFS= read -r raw || [[ -n "$raw" ]]; do
       line="$(echo "${raw%%#*}" | xargs)"
       [[ -z "$line" ]] && continue
-      IFS=':' read -r src slug ver <<< "$line"
+      IFS=':' read -r src slug ver <<EOF
+${line}
+EOF
       ver="${ver:-$MC_VERSION}"
       if [[ "$src" == "modrinth" ]]; then
         meta="$(curl -fsSL "https://api.modrinth.com/v2/project/${slug}/version?game_versions=%5B%22${ver}%22%5D&loaders=%5B%22${LOADER}%22%5D" || true)"
@@ -529,10 +604,9 @@ install_fresh() {
     choose_loader_for_version "$MC_VERSION" "$avail"
   fi
 
-  ask_server_options
+  ask_server_options "install"
 
-  sudo mkdir -p "$SERVER_DIR/mods" "$BACKUP_DIR"
-  sudo chown -R "$USER:$USER" "$SERVER_DIR" "$BACKUP_DIR"
+  mkdir -p "$SERVER_DIR/mods" "$BACKUP_DIR"
   install_java
   download_loader_and_mods
   write_configs
@@ -585,7 +659,7 @@ if has_existing_install; then
   read -r -p "Elige una opcion [1-4]: " opt
   case "$opt" in
     1) start_and_attach_console ;;
-    2) ask_server_options; write_configs ;;
+    2) ask_server_options "reconfigure"; write_configs ;;
     3) repair_install ;;
     4) reinstall_clean ;;
     *) echo "Opcion invalida." >&2; exit 1 ;;
