@@ -60,7 +60,7 @@ detect_java_version() {
 }
 
 install_java() {
-  local ver target_bin
+  local ver target_bin codename
   ver="$(detect_java_version)"
   target_bin="/usr/lib/jvm/temurin-${ver}-jdk-amd64/bin/java"
 
@@ -75,13 +75,27 @@ install_java() {
     return 0
   fi
 
+  codename=""
+  if [[ -r /etc/os-release ]]; then
+    # shellcheck disable=SC1091
+    . /etc/os-release
+    codename="${VERSION_CODENAME:-${UBUNTU_CODENAME:-}}"
+  fi
+  if [[ -z "$codename" ]] && has_cmd lsb_release; then
+    codename="$(lsb_release -cs 2>/dev/null || true)"
+  fi
+  if [[ -z "$codename" ]]; then
+    echo "[error] No se pudo determinar el codename de la distro en install_java()." >&2
+    exit 1
+  fi
+
   local keyring="/usr/share/keyrings/adoptium.gpg"
   if [[ ! -f "$keyring" ]]; then
     curl -fsSL https://packages.adoptium.net/artifactory/api/gpg/key/public \
       | gpg --dearmor | sudo tee "$keyring" >/dev/null
   fi
-  . /etc/os-release
-  echo "deb [signed-by=$keyring] https://packages.adoptium.net/artifactory/deb${VERSION_CODENAME} main" \
+
+  echo "deb [signed-by=$keyring] https://packages.adoptium.net/artifactory/deb ${codename} main" \
     | sudo tee /etc/apt/sources.list.d/adoptium.list >/dev/null
   sudo apt-get update -y
   sudo apt-get install -y "temurin-${ver}-jdk"
@@ -170,7 +184,7 @@ choose_loader_for_version() {
   echo "Loaders disponibles para ${mc}:"
   local idx=1
   for l in "${opts[@]}"; do
-    echo "${idx}.${l}"
+    echo "${idx}. ${l}"
     idx=$((idx + 1))
   done
   echo "${idx}. vanilla"
@@ -186,7 +200,7 @@ choose_loader_for_version() {
     LOADER="${opts[$((lchoice - 1))]}"
     LOADER_VERSION="$(resolve_latest_loader_version "$mc" "$LOADER")"
   fi
-  echo "[ok] Seleccionado: ${mc} | ${LOADER}${LOADER_VERSION}"
+  echo "[ok] Seleccionado: ${mc} | ${LOADER} ${LOADER_VERSION}"
 }
 
 select_version_and_loader() {
@@ -206,7 +220,7 @@ select_version_and_loader() {
       [[ "$idx" -ge "$total" ]] && break
       line="${CATALOG[$idx]}"
       label="${line##*|}"
-      echo "$((i + 1)).${label}"
+      echo "$((i + 1)). ${label}"
     done
     echo "----------------------------------------------------------"
     echo "6. Pagina anterior"
@@ -233,7 +247,7 @@ select_version_and_loader() {
 
 calc_recommended_ram_mb() {
   local total_mb reserve_mb rec_mb
-  total_mb=$(($(awk '/MemTotal/ {print $2}' /proc/meminfo) / 1024 ))
+  total_mb=$(( $(awk '/MemTotal/ {print $2}' /proc/meminfo) / 1024 ))
   if [[ "$total_mb" -le 5120 ]]; then
     reserve_mb=1024
   elif [[ "$total_mb" -le 8192 ]]; then
@@ -248,7 +262,7 @@ calc_recommended_ram_mb() {
 
 ask_server_options() {
   local total_mb rec_mb input
-  total_mb=$(($(awk '/MemTotal/ {print $2}' /proc/meminfo) / 1024 ))
+  total_mb=$(( $(awk '/MemTotal/ {print $2}' /proc/meminfo) / 1024 ))
   rec_mb="$(calc_recommended_ram_mb)"
 
   echo ""
@@ -270,7 +284,7 @@ ask_server_options() {
   read -r -p "5) Dificultad (easy/normal/hard) [${DIFFICULTY}]: " input
   DIFFICULTY="${input:-$DIFFICULTY}"
 
-  echo "   RAM detectada: ${total_mb} MB | Recomendada para Minecraft:${rec_mb} MB"
+  echo "   RAM detectada: ${total_mb} MB | Recomendada para Minecraft: ${rec_mb} MB"
   read -r -p "6) Cantidad de RAM en MB [${rec_mb}]: " input
   HEAP_MB="${input:-$rec_mb}"
   if ! [[ "$HEAP_MB" =~ ^[0-9]+$ ]] || [[ "$HEAP_MB" -lt 512 ]]; then
